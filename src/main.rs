@@ -15,12 +15,14 @@ mod scanner;
 mod squarify;
 use inode::*;
 use logic::*;
+use scanner::get_disk_usage;
 
 fn main() -> io::Result<()> {
     let args: Vec<String> = env::args().collect();
     let path = Path::new(args.get(1).unwrap()).canonicalize().unwrap();
+    let metadata = symlink_metadata(&path).unwrap();
 
-    if !symlink_metadata(&path).unwrap().is_dir() {
+    if !metadata.is_dir() {
 	panic!("{:?} is not a directory", path);
     }
 
@@ -28,7 +30,9 @@ fn main() -> io::Result<()> {
 
     let root_inode: Rc<RefCell<Inode>> = Rc::new(RefCell::new(Inode {
         path: path.clone(),
-        usage: symlink_metadata(&path).unwrap().len() as SizeUnit,
+        apparent_size: metadata.len() as SizeUnit,
+	item_count: 0,
+	disk_usage: get_disk_usage(&metadata),
         detail: InodeDetail::Dir(Vec::new()),
     }));
 

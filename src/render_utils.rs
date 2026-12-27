@@ -275,7 +275,7 @@ impl TileData {
 
     pub fn usage_string(&self) -> String {
         match self {
-            TileData::Inode { inode } => human_readable_usage(inode.clone().borrow().usage),
+            TileData::Inode { inode } => human_readable_usage(inode.clone().borrow().apparent_size),
             TileData::Other { usage, .. } => human_readable_usage(*usage),
             TileData::Empty => human_readable_usage(0),
         }

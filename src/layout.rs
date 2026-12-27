@@ -151,7 +151,7 @@ pub fn make_tiles(
                 starting_index: starting_index + rects.len() - 1,
                 usage: inodes[starting_index + rects.len() - 1..]
                     .iter()
-                    .map(|inode| inode.borrow().usage)
+                    .map(|inode| inode.borrow().apparent_size)
                     .sum(),
             }
         },

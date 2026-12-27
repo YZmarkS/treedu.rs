@@ -24,7 +24,9 @@ pub struct ScanJob {
 #[derive(Debug, Clone)]
 pub struct ScannerInode {
     path: PathBuf,
-    usage: SizeUnit,
+    apparent_size: SizeUnit,
+    item_count: SizeUnit,
+    disk_usage: SizeUnit,
     detail: ScannerInodeDetail,
 }
 
@@ -67,7 +69,11 @@ fn scanner(
             directory_inode.lock().unwrap().path.clone()
         };
 
-        let mut usage = 0;
+        let mut apparent_size = 0;
+        let mut item_count = 0;
+        let mut disk_usage = get_disk_usage(
+            &symlink_metadata(&directory_path).expect("Scanner: Cannot get directory metadata"),
+        );
         let mut pending = 0;
         let mut entry_inodes: Vec<Arc<Mutex<ScannerInode>>> = Vec::new();
         let mut sub_directory_inodes: Vec<Arc<Mutex<ScannerInode>>> = Vec::new();
@@ -105,34 +111,43 @@ fn scanner(
                 let entry_type = entry.file_type().unwrap();
                 let entry_path = entry.path();
 
-                let entry_inode = if entry_type.is_file() {
-                    let entry_usage = u128::from(entry_metadata.len());
-                    usage += entry_usage;
-                    Arc::new(Mutex::new(ScannerInode {
-                        path: entry_path,
-                        usage: entry_usage,
-                        detail: ScannerInodeDetail::Reg,
-                    }))
+                let (entry_apparent_size, entry_item_count, entry_disk_usage) =
+                    if entry_type.is_dir() {
+                        (0, 0, 0)
+                    } else {
+                        (
+                            u128::from(entry_metadata.len()),
+                            1,
+                            get_disk_usage(&entry_metadata),
+                        )
+                    };
+
+                apparent_size += entry_apparent_size;
+                item_count += entry_item_count;
+                disk_usage += entry_disk_usage;
+
+                let entry_detail = if entry_type.is_file() {
+                    ScannerInodeDetail::Reg
                 } else if entry_type.is_symlink() {
-                    let entry_usage = u128::from(entry_metadata.len());
-                    usage += entry_usage;
-                    Arc::new(Mutex::new(ScannerInode {
-                        path: entry_path,
-                        usage: entry_usage,
-                        detail: ScannerInodeDetail::Sym,
-                    }))
+                    ScannerInodeDetail::Sym
                 } else if entry_type.is_dir() {
-                    pending += 1;
-                    let sub_directory_inode = Arc::new(Mutex::new(ScannerInode {
-                        path: entry_path,
-                        usage: 0,
-                        detail: ScannerInodeDetail::Dir(Vec::new()),
-                    }));
-                    sub_directory_inodes.push(Arc::clone(&sub_directory_inode));
-                    sub_directory_inode
+                    ScannerInodeDetail::Dir(Vec::new())
                 } else {
                     continue;
                 };
+
+                let entry_inode = Arc::new(Mutex::new(ScannerInode {
+                    path: entry_path,
+                    apparent_size: entry_apparent_size,
+                    item_count: entry_item_count,
+                    disk_usage: entry_disk_usage,
+                    detail: entry_detail,
+                }));
+
+                if entry_type.is_dir() {
+                    pending += 1;
+                    sub_directory_inodes.push(entry_inode.clone());
+                }
 
                 entry_inodes.push(entry_inode);
             }
@@ -158,7 +173,11 @@ fn scanner(
             let directory_inodes = directory_inodes.lock().unwrap();
             let directory_inode = directory_inodes.get(directory_id).unwrap();
             let mut directory_inode = directory_inode.lock().unwrap();
-            directory_inode.usage = usage;
+
+            directory_inode.apparent_size = apparent_size;
+            directory_inode.item_count = item_count;
+            directory_inode.disk_usage = disk_usage;
+
             if let ScannerInodeDetail::Dir(children) = &mut directory_inode.detail {
                 for entry_inode in entry_inodes {
                     children.push(entry_inode);
@@ -219,17 +238,33 @@ fn collector(
 
         let directory_inodes = directory_inodes.lock().unwrap();
 
-        let mut usage_to_add = {
-            let directory_inode = directory_inodes.get(directory_id).unwrap().clone();
-            directory_inode.lock().unwrap().usage
+        let (mut additional_apparent_size, mut additional_item_count, mut additional_disk_usage) = {
+            let directory_inode = directory_inodes[directory_id].clone();
+            let directory_inode = directory_inode.lock().unwrap();
+            (
+                directory_inode.apparent_size,
+                directory_inode.item_count,
+                directory_inode.disk_usage,
+            )
         };
 
         while propagate {
             if let Some(parent_id) = maybe_parent_id {
-                let parent_inode = directory_inodes.get(parent_id).unwrap().clone();
+                let parent_inode = directory_inodes[parent_id].clone();
                 let mut parent_inode = parent_inode.lock().unwrap();
-                parent_inode.usage += usage_to_add;
-                usage_to_add = parent_inode.usage;
+                parent_inode.apparent_size += additional_apparent_size;
+                parent_inode.item_count += additional_item_count + 1;
+                parent_inode.disk_usage += additional_disk_usage;
+
+                (
+                    additional_apparent_size,
+                    additional_item_count,
+                    additional_disk_usage,
+                ) = (
+                    parent_inode.apparent_size,
+                    parent_inode.item_count,
+                    parent_inode.disk_usage,
+                );
 
                 let parent_pending = pendings.get_mut(&parent_id).unwrap();
                 *parent_pending -= 1;
@@ -246,8 +281,7 @@ fn collector(
         }
     }
 
-    *(base_collected.write().unwrap()) =
-        Some(directory_inodes.lock().unwrap().get(0).unwrap().clone());
+    *(base_collected.write().unwrap()) = Some(directory_inodes.lock().unwrap()[0].clone());
 
     return ();
 }
@@ -262,7 +296,9 @@ pub fn scan_base_path(
 
     let base_inode = Arc::new(Mutex::new(ScannerInode {
         path: base_path,
-        usage: 0,
+        apparent_size: 0,
+        item_count: 0,
+        disk_usage: 0,
         detail: ScannerInodeDetail::Dir(Vec::new()),
     }));
     directory_inodes
@@ -300,6 +336,17 @@ pub fn scan_base_path(
     collector_handle.join().unwrap();
 }
 
+#[cfg(target_os = "windows")]
+pub fn get_disk_usage(metadata: &Metadata) -> SizeUnit {
+    0
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_disk_usage(metadata: &Metadata) -> SizeUnit {
+    use std::os::unix::fs::MetadataExt;
+    SizeUnit::from(metadata.blocks()) * SizeUnit::from(metadata.blksize())
+}
+
 impl TryFrom<Arc<Mutex<ScannerInode>>> for Inode {
     type Error = std::sync::PoisonError<ScannerInode>;
     fn try_from(
@@ -307,7 +354,12 @@ impl TryFrom<Arc<Mutex<ScannerInode>>> for Inode {
     ) -> Result<Self, std::sync::PoisonError<ScannerInode>> {
         let scanner_inode = scanner_inode_arc.lock().unwrap();
         let path = scanner_inode.path.clone();
-        let usage = scanner_inode.usage;
+        let ScannerInode {
+            apparent_size,
+            item_count,
+            disk_usage,
+            ..
+        } = *scanner_inode;
 
         let detail = match &(*scanner_inode).detail {
             ScannerInodeDetail::Reg => InodeDetail::Reg,
@@ -318,7 +370,7 @@ impl TryFrom<Arc<Mutex<ScannerInode>>> for Inode {
                     let inode = Inode::try_from(arc_child.to_owned())?;
                     children.push(Rc::new(RefCell::new(inode)));
                 }
-                children.sort_by_key(|inode| inode.borrow().usage);
+                children.sort_by_key(|inode| inode.borrow().apparent_size);
                 children.reverse();
                 InodeDetail::Dir(children)
             }
@@ -326,7 +378,9 @@ impl TryFrom<Arc<Mutex<ScannerInode>>> for Inode {
 
         return Ok(Inode {
             path,
-            usage,
+            apparent_size,
+            item_count,
+            disk_usage,
             detail,
         });
     }

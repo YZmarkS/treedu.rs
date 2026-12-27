@@ -396,15 +396,15 @@ impl Store {
         self.now = self.history.pop().unwrap();
 
         let Inode {
-            usage,
+            apparent_size: usage,
             detail: InodeDetail::Dir(children),
             ..
         } = &mut (*(self.now.directory.borrow_mut()))
         else {
             panic!("Go Out: Exited to a non directory inode")
         };
-        *usage = children.iter().map(|inode| inode.borrow().usage).sum();
-        children.sort_by_key(|inode| inode.borrow().usage);
+        *usage = children.iter().map(|inode| inode.borrow().apparent_size).sum();
+        children.sort_by_key(|inode| inode.borrow().apparent_size);
         children.reverse();
     }
 
@@ -565,7 +565,7 @@ impl Store {
             Cleanup => {
                 let index_in_directory = self.now.starting_index + self.now.selected;
                 let Inode {
-                    usage,
+                    apparent_size: usage,
                     detail: InodeDetail::Dir(children),
                     ..
                 } = &mut *self.now.directory.borrow_mut()
@@ -580,7 +580,7 @@ impl Store {
                     self.now.selected -= 1;
                 }
 
-                *usage = children.iter().map(|inode| inode.borrow().usage).sum();
+                *usage = children.iter().map(|inode| inode.borrow().apparent_size).sum();
 
                 /* TODO: Is modifying the history stack really necessary?
 

@@ -24,7 +24,7 @@ pub fn is_landscape(width: Measure, height: Measure) -> bool {
 }
 
 fn calc_stack_spans(inodes: &[Rc<RefCell<Inode>>], total_span: Measure) -> Vec<Measure> {
-    let total_usage: SizeUnit = inodes.iter().map(|inode| inode.borrow().usage).sum();
+    let total_usage: SizeUnit = inodes.iter().map(|inode| inode.borrow().apparent_size).sum();
 
     // What happens when all the inodes have 0 usage.
     // TODO: You gotta fix this at some point man, please, this is so ugly
@@ -47,7 +47,7 @@ fn calc_stack_spans(inodes: &[Rc<RefCell<Inode>>], total_span: Measure) -> Vec<M
     let mut remaining_span = total_span;
 
     for inode in inodes {
-        let inode_usage = inode.borrow().usage;
+        let inode_usage = inode.borrow().apparent_size;
         let precise_span = (total_span as f64) * (inode_usage as f64) / (total_usage as f64);
 
         let truncated_span = precise_span.trunc() as Measure;
@@ -126,7 +126,7 @@ fn calc_stack_info(
 ) -> StackInfo {
     assert_ne!(inodes.len(), 0);
 
-    let subtotal_usage: SizeUnit = inodes.iter().map(|inode| inode.borrow().usage).sum();
+    let subtotal_usage: SizeUnit = inodes.iter().map(|inode| inode.borrow().apparent_size).sum();
 
     let precise_stack_breadth =
         (total_breadth as f64) * (subtotal_usage as f64) / (total_usage as f64);
@@ -169,7 +169,7 @@ pub fn squarify(inodes: &[Rc<RefCell<Inode>>], width: Measure, height: Measure) 
     let total_span = if is_landscape { height } else { width };
     let direction = if is_landscape { Vertical } else { Horizontal };
 
-    let total_usage: SizeUnit = inodes.iter().map(|inode| inode.borrow().usage).sum();
+    let total_usage: SizeUnit = inodes.iter().map(|inode| inode.borrow().apparent_size).sum();
 
     let mut take = 1;
     let mut stack_info = calc_stack_info(

@@ -7,7 +7,9 @@ pub type SizeUnit = u128;
 #[derive(Debug)]
 pub struct Inode {
     pub path: PathBuf,
-    pub usage: SizeUnit,
+    pub apparent_size: SizeUnit,
+    pub item_count: SizeUnit,
+    pub disk_usage: SizeUnit,
     pub detail: InodeDetail,
 }
 
@@ -24,7 +26,7 @@ pub fn print_inodes(inode: &Rc<RefCell<Inode>>, indent: u8) -> () {
 	print!("    ");
     }
     println!("{:?} {:?}",
-	     inode.borrow().usage,
+	     inode.borrow().apparent_size,
 	     inode.borrow().path);
     if let InodeDetail::Dir(children) = &(inode.borrow().detail) {
 	for child in children {
