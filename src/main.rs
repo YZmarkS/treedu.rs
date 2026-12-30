@@ -3,6 +3,7 @@ use std::env;
 use std::fs::symlink_metadata;
 use std::rc::Rc;
 use std::{io, path::Path};
+use logic::SortBy::DiskUsage;
 use ratatui::{layout::{Rect}};
 
 mod inode;
@@ -38,8 +39,8 @@ fn main() -> io::Result<()> {
 
     let mut state = Store {
         status: State::StartScanning,
-        root_path: path.clone(),
         worker_pool_size,
+        root_path: path.clone(),
 
         root_inode: root_inode.clone(),
         history: Vec::new(),
@@ -57,6 +58,7 @@ fn main() -> io::Result<()> {
             help_rect: Rect::new(0, 0, 0, 0),
             modal_rect: Rect::new(0, 0, 0, 0),
         },
+	sort_by: DiskUsage,
     };
 
     ratatui::run(|terminal| state.main_loop(terminal)).unwrap();

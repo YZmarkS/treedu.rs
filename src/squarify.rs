@@ -23,8 +23,18 @@ pub fn is_landscape(width: Measure, height: Measure) -> bool {
     height * HEIGHT_TO_WIDTH_RATIO <= width
 }
 
-fn calc_stack_spans(inodes: &[Rc<RefCell<Inode>>], total_span: Measure) -> Vec<Measure> {
-    let total_usage: SizeUnit = inodes.iter().map(|inode| inode.borrow().apparent_size).sum();
+fn calc_stack_spans<F>(
+    inodes: &[Rc<RefCell<Inode>>],
+    metric: &F,
+    total_span: Measure,
+) -> Vec<Measure>
+where
+    F: Fn(&Rc<RefCell<Inode>>) -> SizeUnit,
+{
+    let total_usage: SizeUnit = inodes
+        .iter()
+        .map(metric)
+        .sum();
 
     // What happens when all the inodes have 0 usage.
     // TODO: You gotta fix this at some point man, please, this is so ugly
@@ -47,8 +57,8 @@ fn calc_stack_spans(inodes: &[Rc<RefCell<Inode>>], total_span: Measure) -> Vec<M
     let mut remaining_span = total_span;
 
     for inode in inodes {
-        let inode_usage = inode.borrow().apparent_size;
-        let precise_span = (total_span as f64) * (inode_usage as f64) / (total_usage as f64);
+        let inode_size = metric(inode);
+        let precise_span = (total_span as f64) * (inode_size as f64) / (total_usage as f64);
 
         let truncated_span = precise_span.trunc() as Measure;
 
@@ -117,21 +127,28 @@ pub struct StackInfo {
     worst_ratio: f64,
 }
 
-fn calc_stack_info(
+fn calc_stack_info<F>(
     inodes: &[Rc<RefCell<Inode>>],
+    metric: &F,
     total_usage: SizeUnit,
     total_breadth: Measure,
     total_span: Measure,
     direction: &StackDirection,
-) -> StackInfo {
+) -> StackInfo
+where
+    F: Fn(&Rc<RefCell<Inode>>) -> SizeUnit,
+{
     assert_ne!(inodes.len(), 0);
 
-    let subtotal_usage: SizeUnit = inodes.iter().map(|inode| inode.borrow().apparent_size).sum();
+    let subtotal_usage: SizeUnit = inodes
+        .iter()
+        .map(metric)
+        .sum();
 
     let precise_stack_breadth =
         (total_breadth as f64) * (subtotal_usage as f64) / (total_usage as f64);
     let rounded_stack_breadth = precise_stack_breadth.round() as Measure;
-    let stack_spans = calc_stack_spans(&inodes, total_span);
+    let stack_spans = calc_stack_spans(&inodes, metric, total_span);
     let worst_ratio = worst_aspect_ratio(&stack_spans, rounded_stack_breadth, &direction);
 
     StackInfo {
@@ -141,7 +158,15 @@ fn calc_stack_info(
     }
 }
 
-pub fn squarify(inodes: &[Rc<RefCell<Inode>>], width: Measure, height: Measure) -> Squarify {
+pub fn squarify<F>(
+    inodes: &[Rc<RefCell<Inode>>],
+    metric: &F,
+    width: Measure,
+    height: Measure,
+) -> Squarify
+where
+    F: Fn(&Rc<RefCell<Inode>>) -> SizeUnit,
+{
     let is_landscape = is_landscape(width, height);
     let total_breadth = if is_landscape { width } else { height };
     let split_threshold = if is_landscape {
@@ -169,11 +194,15 @@ pub fn squarify(inodes: &[Rc<RefCell<Inode>>], width: Measure, height: Measure) 
     let total_span = if is_landscape { height } else { width };
     let direction = if is_landscape { Vertical } else { Horizontal };
 
-    let total_usage: SizeUnit = inodes.iter().map(|inode| inode.borrow().apparent_size).sum();
+    let total_usage: SizeUnit = inodes
+        .iter()
+        .map(metric)
+        .sum();
 
     let mut take = 1;
     let mut stack_info = calc_stack_info(
         &inodes[..take],
+	&metric,
         total_usage,
         total_breadth,
         total_span,
@@ -184,6 +213,7 @@ pub fn squarify(inodes: &[Rc<RefCell<Inode>>], width: Measure, height: Measure) 
         while take + 1 <= inodes.len() {
             let candidate_stack_info = calc_stack_info(
                 &inodes[..(take + 1)],
+		&metric,
                 total_usage,
                 total_breadth,
                 total_span,
@@ -220,7 +250,7 @@ pub fn squarify(inodes: &[Rc<RefCell<Inode>>], width: Measure, height: Measure) 
         (width, height - corrected_stack_breadth)
     };
 
-    let sub_layout_box = Box::new(squarify(&(inodes[take..]), sub_width, sub_height));
+    let sub_layout_box = Box::new(squarify(&(inodes[take..]), metric, sub_width, sub_height));
 
     Squarify {
         width,

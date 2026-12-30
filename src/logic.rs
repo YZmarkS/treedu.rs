@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use std::{cell::RefCell, sync::*, thread};
+use SortBy::{ApparentSize, DiskUsage, ItemCount};
 
 type CellIndex = usize;
 type Deleted = bool;
@@ -57,17 +58,12 @@ pub enum State {
         inode: Rc<RefCell<Inode>>,
         state: DeleteState,
     },
-    // DeletionConfirmation {
-    //     inode: Rc<RefCell<Inode>>,
-    //     choice: DeleteChoice,
-    // },
-    // DeleteSelected,
-    // DeletingSelected {
-    //     deleted_p: Arc<RwLock<std::io::Result<Deleted>>>,
-    //     deleting_thread_handle: JoinHandle<()>,
-    // },
-    // DeletionFailed,
-    // DeletionCleanup,
+}
+
+pub enum SortBy {
+    ApparentSize,
+    ItemCount,
+    DiskUsage,
 }
 
 pub struct DrawAreas {
@@ -81,15 +77,15 @@ pub struct DrawAreas {
 
 pub struct Store {
     pub status: State,
-    pub root_path: PathBuf,
     pub worker_pool_size: usize,
 
+    pub root_path: PathBuf,
     pub root_inode: Rc<RefCell<Inode>>,
-
     pub history: Vec<HistoryEntry>,
     pub now: HistoryEntry,
 
     pub draw_areas: DrawAreas,
+    pub sort_by: SortBy,
 }
 
 impl Store {
@@ -130,41 +126,34 @@ impl Store {
                 scanning_thread_handle,
             } => {
                 let maybe_base_inode_collected = base_inode_collected.read().unwrap().to_owned();
-                let new_state = match maybe_base_inode_collected {
-                    None => {
-                        if let Ok(true) = crossterm::event::poll(Duration::from_millis(20)) {
-                            let event = crossterm::event::read().unwrap();
 
-                            if let Event::Key(KeyEvent {
+                if let Some(base_inode) = maybe_base_inode_collected {
+                    scanning_thread_handle.join().unwrap();
+
+                    let new_base_inode =
+                        Rc::new(RefCell::new(Inode::try_from(base_inode).unwrap()));
+                    self.now.directory.swap(&new_base_inode);
+
+                    ReturnToHeadOfCurrentDirectory
+                } else {
+                    use crossterm::event::*;
+                    let old_state = Scanning {
+                        base_inode_collected,
+                        scanning_thread_handle,
+                    };
+                    if let Ok(true) = poll(Duration::from_millis(20)) {
+                        match read().unwrap() {
+                            Event::Key(KeyEvent {
                                 code: KeyCode::Char('q'),
+                                kind: KeyEventKind::Press,
                                 ..
-                            }) = event
-                            {
-                                Exit
-                            } else {
-                                Scanning {
-                                    base_inode_collected,
-                                    scanning_thread_handle,
-                                }
-                            }
-                        } else {
-                            Scanning {
-                                base_inode_collected,
-                                scanning_thread_handle,
-                            }
+                            }) => Exit,
+                            _other => old_state,
                         }
+                    } else {
+                        old_state
                     }
-                    Some(base_inode) => {
-                        scanning_thread_handle.join().unwrap();
-
-                        let new_base_inode =
-                            Rc::new(RefCell::new(Inode::try_from(base_inode).unwrap()));
-                        self.now.directory.swap(&new_base_inode);
-
-                        ReturnToHeadOfCurrentDirectory
-                    }
-                };
-                new_state
+                }
             }
 
             /* Manage History
@@ -203,8 +192,18 @@ impl Store {
 
                 let DrawAreas { canvas, .. } = self.draw_areas;
 
+                let metric = | inode: &Rc<RefCell<Inode>> | -> SizeUnit {
+		    let inode = inode.borrow();
+		    match self.sort_by {
+			ApparentSize => inode.apparent_size,
+			ItemCount => inode.item_count,
+			DiskUsage => inode.disk_usage,
+		    }
+		};
+
                 let squarify = squarify(
                     &children[self.now.starting_index..],
+		    &metric,
                     // The minus one is very annoying because of off-by-one unit
                     canvas.width - 1,
                     canvas.height - 1,
@@ -275,6 +274,14 @@ impl Store {
                             self.go_in(&tiles);
                             CalcNewLayout
                         }
+			Char('c') => {
+			    self.sort_by = match self.sort_by {
+				ApparentSize => DiskUsage,
+				DiskUsage => ItemCount,
+				ItemCount => ApparentSize,
+			    };
+			    CalcNewLayout
+			},
                         Char('r') => StartScanning,
                         Char('d') => match &(tiles[self.now.selected].data) {
                             TileData::Inode { inode } => Delete {
@@ -403,7 +410,10 @@ impl Store {
         else {
             panic!("Go Out: Exited to a non directory inode")
         };
-        *usage = children.iter().map(|inode| inode.borrow().apparent_size).sum();
+        *usage = children
+            .iter()
+            .map(|inode| inode.borrow().apparent_size)
+            .sum();
         children.sort_by_key(|inode| inode.borrow().apparent_size);
         children.reverse();
     }
@@ -522,7 +532,7 @@ impl Store {
                 let status_ref = deleted_p.read().unwrap();
                 let status = match status_ref.as_ref() {
                     Ok(b) => Ok(b),
-                    Err(e) => Err(()),
+                    Err(_e) => Err(()),
                 };
 
                 match status {
@@ -580,7 +590,10 @@ impl Store {
                     self.now.selected -= 1;
                 }
 
-                *usage = children.iter().map(|inode| inode.borrow().apparent_size).sum();
+                *usage = children
+                    .iter()
+                    .map(|inode| inode.borrow().apparent_size)
+                    .sum();
 
                 /* TODO: Is modifying the history stack really necessary?
 
